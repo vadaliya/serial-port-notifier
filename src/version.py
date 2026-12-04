@@ -2,7 +2,7 @@
 Centralized version and metadata definitions for Serial Port Notifier.
 """
 
-__version__ = "1.5.0"
+__version__ = "1.5.1"
 APP_NAME = "Serial Port Notifier"
 APP_AUTHOR = "Bhargav Vadaliya"
 GITHUB_REPO = "vadaliya/serial-port-notifier"
