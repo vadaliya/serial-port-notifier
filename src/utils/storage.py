@@ -9,6 +9,7 @@ DEFAULT_CONFIG = {
         "polling_interval_ms": 1000,
         "enable_marquee": True,
         "check_updates_on_startup": True,
+        "hide_unbacked_ports": True,
         "features": {
             "show_vid_pid": True,
             "show_status_indicator": False,

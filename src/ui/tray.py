@@ -29,6 +29,8 @@ class DeviceResetThread(QThread):
         self.finished_signal.emit(success, msg)
 
 class TrayApp(QObject):
+    MAX_VISIBLE_PORTS = 12
+
     ports_added_signal = pyqtSignal(list)
     ports_removed_signal = pyqtSignal(list)
     reset_completed_signal = pyqtSignal(str, list)
@@ -135,8 +137,15 @@ class TrayApp(QObject):
             self.menu.addAction(empty_action)
         else:
             # Sort newest first based on how they were discovered (dict order)
-            for device_path, data in reversed(ports.items()):
+            ordered_ports = list(reversed(ports.items()))
+            for device_path, data in ordered_ports[:self.MAX_VISIBLE_PORTS]:
                 self._add_port_menu_item(device_path, data)
+
+            overflow_ports = ordered_ports[self.MAX_VISIBLE_PORTS:]
+            if overflow_ports:
+                more_menu = self.menu.addMenu(f"More Ports ({len(overflow_ports)})")
+                for device_path, data in overflow_ports:
+                    self._add_port_menu_item(device_path, data, target_menu=more_menu)
 
         self.menu.addSeparator()
 
@@ -180,8 +189,9 @@ class TrayApp(QObject):
             # Wait 100ms for system transitions to complete cleanly
             QTimer.singleShot(100, self._build_menu)
 
-    def _add_port_menu_item(self, device_path, data):
+    def _add_port_menu_item(self, device_path, data, target_menu=None):
         """Creates a submenu for an individual port."""
+        parent_menu = target_menu if target_menu is not None else self.menu
         custom_labels = self.config.get("custom_labels", {})
         label = custom_labels.get(device_path)
         
@@ -212,7 +222,7 @@ class TrayApp(QObject):
         if data.get("is_busy"):
             display_name = f"{display_name} (Busy)"
             
-        port_menu = self.menu.addMenu(display_name)
+        port_menu = parent_menu.addMenu(display_name)
         
         if is_marquee_active:
             self.active_marquees[device_path] = {

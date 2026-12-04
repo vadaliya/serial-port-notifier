@@ -3,7 +3,7 @@ import threading
 import platform
 import ctypes
 import serial
-import serial.tools.list_ports
+from utils.helpers import get_available_ports
 
 class SerialMonitor:
     def __init__(self, config_manager, on_port_added=None, on_port_removed=None):
@@ -50,9 +50,11 @@ class SerialMonitor:
 
     def _poll_ports(self):
         """Check hardware and calculate additions/removals."""
-        raw_ports = serial.tools.list_ports.comports()
+        prefs = self.config.get("preferences", {})
+        hide_unbacked = prefs.get("hide_unbacked_ports", True)
+        raw_ports = get_available_ports(include_unbacked=not hide_unbacked)
         hidden_ports = self.config.get("hidden_ports", [])
-        features_config = self.config.get("preferences", {}).get("features", {})
+        features_config = prefs.get("features", {})
         global_status_indicator = features_config.get("show_status_indicator", False)
         port_busy_settings = self.config.get("port_busy_settings", {})
         

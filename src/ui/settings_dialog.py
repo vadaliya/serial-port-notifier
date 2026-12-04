@@ -8,18 +8,18 @@ from core.updater import CheckUpdateThread
 from ui.update_dialog import UpdateDialog
 from PyQt6.QtGui import QIcon
 from PyQt6.QtCore import Qt
-import serial.tools.list_ports
 
 from ui.edit_dialog import EditLauncherDialog
 from utils.autostart import set_autostart
-from utils.helpers import get_resource_path
+from utils.helpers import get_resource_path, get_available_ports
 
 class AddHiddenPortDialog(QDialog):
-    def __init__(self, already_hidden, parent=None):
+    def __init__(self, already_hidden, parent=None, include_unbacked=False):
         super().__init__(parent)
         self.setWindowTitle("Add Port to Blacklist")
         self.setMinimumWidth(320)
         self.already_hidden = already_hidden
+        self.include_unbacked = include_unbacked
         self.selected_port = ""
         
         icon_file = "logo.ico" if platform.system() == "Windows" else "logo.png"
@@ -36,7 +36,7 @@ class AddHiddenPortDialog(QDialog):
         self.combo_ports = QComboBox()
         self.combo_ports.addItem("-- Select Connected Port --", "")
         
-        active_ports = serial.tools.list_ports.comports()
+        active_ports = get_available_ports(include_unbacked=self.include_unbacked)
         
         for p in active_ports:
             if p.device not in self.already_hidden:
@@ -145,6 +145,11 @@ class SettingsDialog(QDialog):
         self.chk_updates = QCheckBox("Check for updates automatically on startup")
         self.chk_updates.setChecked(prefs.get("check_updates_on_startup", True))
         layout.addWidget(self.chk_updates)
+
+        self.chk_hide_unbacked = QCheckBox("Hide unbacked /dev/ttyS* system ports (Linux)")
+        self.chk_hide_unbacked.setChecked(prefs.get("hide_unbacked_ports", True))
+        self.chk_hide_unbacked.toggled.connect(self._populate_ports_tab)
+        layout.addWidget(self.chk_hide_unbacked)
         
         # Polling Interval Setting
         form_layout = QFormLayout()
@@ -301,7 +306,7 @@ class SettingsDialog(QDialog):
         self.ports_list.clear()
         self.port_items_data = {}
         
-        raw_ports = serial.tools.list_ports.comports()
+        raw_ports = get_available_ports(include_unbacked=not self.chk_hide_unbacked.isChecked())
         all_devices = set(p.device for p in raw_ports if p.device not in self.hidden_ports_copy)
         all_devices.update(self.custom_labels_copy.keys())
         all_devices.update(self.port_busy_settings_copy.keys())
@@ -499,7 +504,11 @@ class SettingsDialog(QDialog):
         return tab
 
     def _add_hidden_port(self):
-        dialog = AddHiddenPortDialog(self.hidden_ports_copy, self)
+        dialog = AddHiddenPortDialog(
+            self.hidden_ports_copy,
+            self,
+            include_unbacked=not self.chk_hide_unbacked.isChecked()
+        )
         if dialog.exec():
             port = dialog.selected_port
             if port and port not in self.hidden_ports_copy:
@@ -615,6 +624,7 @@ class SettingsDialog(QDialog):
         prefs["polling_interval_ms"] = self.combo_interval.currentData()
         prefs["enable_marquee"] = self.chk_marquee.isChecked()
         prefs["check_updates_on_startup"] = self.chk_updates.isChecked()
+        prefs["hide_unbacked_ports"] = self.chk_hide_unbacked.isChecked()
         
         notifs = self.config.get("notifications", {})
         notifs["enabled"] = self.chk_notifications.isChecked()
