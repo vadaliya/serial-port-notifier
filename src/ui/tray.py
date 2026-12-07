@@ -129,23 +129,34 @@ class TrayApp(QObject):
         self.active_marquees.clear()
         self.marquee_timer.stop()
 
-        # 1. Active Ports Section
+        # 1. Active Ports & USB Devices Section
         ports = self.monitor.current_ports
-        if not ports:
-            empty_action = QAction("No Ports Detected", self)
+        serial_ports = [(k, v) for k, v in reversed(ports.items()) if v.get("device_type", "serial") == "serial"]
+        usb_devices = [(k, v) for k, v in reversed(ports.items()) if v.get("device_type") == "usb"]
+
+        if not serial_ports and not usb_devices:
+            empty_action = QAction("No Ports or Devices Detected", self)
             empty_action.setEnabled(False)
             self.menu.addAction(empty_action)
         else:
-            # Sort newest first based on how they were discovered (dict order)
-            ordered_ports = list(reversed(ports.items()))
-            for device_path, data in ordered_ports[:self.MAX_VISIBLE_PORTS]:
-                self._add_port_menu_item(device_path, data)
+            if not serial_ports:
+                empty_serial = QAction("No Serial Ports Detected", self)
+                empty_serial.setEnabled(False)
+                self.menu.addAction(empty_serial)
+            else:
+                for device_path, data in serial_ports[:self.MAX_VISIBLE_PORTS]:
+                    self._add_port_menu_item(device_path, data)
 
-            overflow_ports = ordered_ports[self.MAX_VISIBLE_PORTS:]
-            if overflow_ports:
-                more_menu = self.menu.addMenu(f"More Ports ({len(overflow_ports)})")
-                for device_path, data in overflow_ports:
-                    self._add_port_menu_item(device_path, data, target_menu=more_menu)
+                overflow_ports = serial_ports[self.MAX_VISIBLE_PORTS:]
+                if overflow_ports:
+                    more_menu = self.menu.addMenu(f"More Ports ({len(overflow_ports)})")
+                    for device_path, data in overflow_ports:
+                        self._add_port_menu_item(device_path, data, target_menu=more_menu)
+
+            if usb_devices:
+                usb_menu = self.menu.addMenu(f"USB Devices ({len(usb_devices)})")
+                for device_path, data in usb_devices:
+                    self._add_port_menu_item(device_path, data, target_menu=usb_menu)
 
         self.menu.addSeparator()
 
@@ -190,15 +201,20 @@ class TrayApp(QObject):
             QTimer.singleShot(100, self._build_menu)
 
     def _add_port_menu_item(self, device_path, data, target_menu=None):
-        """Creates a submenu for an individual port."""
+        """Creates a submenu for an individual serial port or USB device."""
         parent_menu = target_menu if target_menu is not None else self.menu
+        is_serial = data.get("device_type", "serial") == "serial"
         custom_labels = self.config.get("custom_labels", {})
         label = custom_labels.get(device_path)
         
-        if label:
-            base_display_name = f"{label} ({device_path})"
+        if is_serial:
+            if label:
+                base_display_name = f"{label} ({device_path})"
+            else:
+                base_display_name = device_path
         else:
-            base_display_name = device_path
+            desc = data.get("description") or device_path
+            base_display_name = label if label else desc
             
         global_marquee = self.config.get("preferences", {}).get("enable_marquee", True)
         local_marquee = self.config.get("marquee_ports", {}).get(device_path, False)
@@ -211,15 +227,18 @@ class TrayApp(QObject):
             display_name = base_display_name[:22]
         elif len(base_display_name) > 22:
             # Marquee is NOT active, so elide the label to make the total string exactly 22 characters
-            suffix = f" ({device_path})"
-            avail_chars = 22 - len(suffix)
-            if label and avail_chars > 3:
-                elided_label = label[:avail_chars - 3] + "..."
-                display_name = f"{elided_label}{suffix}"
+            if is_serial:
+                suffix = f" ({device_path})"
+                avail_chars = 22 - len(suffix)
+                if label and avail_chars > 3:
+                    elided_label = label[:avail_chars - 3] + "..."
+                    display_name = f"{elided_label}{suffix}"
+                else:
+                    display_name = base_display_name[:22]
             else:
-                display_name = base_display_name[:22]
+                display_name = base_display_name[:19] + "..."
             
-        if data.get("is_busy"):
+        if is_serial and data.get("is_busy"):
             display_name = f"{display_name} (Busy)"
             
         port_menu = parent_menu.addMenu(display_name)
@@ -229,13 +248,26 @@ class TrayApp(QObject):
                 "menu": port_menu,
                 "text": base_display_name,
                 "index": 0,
-                "is_busy": data.get("is_busy")
+                "is_busy": data.get("is_busy") if is_serial else False
             }
         
         # --- 1. Quick Copy Feature ---
-        copy_action = QAction(f"Copy '{device_path}'", self)
-        copy_action.triggered.connect(lambda checked, p=device_path: self._copy_to_clipboard(p))
-        port_menu.addAction(copy_action)
+        if is_serial:
+            copy_action = QAction(f"Copy '{device_path}'", self)
+            copy_action.triggered.connect(lambda checked, p=device_path: self._copy_to_clipboard(p))
+            port_menu.addAction(copy_action)
+        else:
+            copy_id_action = QAction("Copy Device ID", self)
+            copy_id_action.triggered.connect(lambda checked, p=device_path: self._copy_to_clipboard(p))
+            port_menu.addAction(copy_id_action)
+
+            vid = data.get("vid")
+            pid = data.get("pid")
+            if isinstance(vid, int) and isinstance(pid, int):
+                vid_pid = f"{vid:04X}:{pid:04X}"
+                copy_vp_action = QAction(f"Copy '{vid_pid}'", self)
+                copy_vp_action.triggered.connect(lambda checked, vp=vid_pid: self._copy_to_clipboard(vp))
+                port_menu.addAction(copy_vp_action)
         port_menu.addSeparator()
         
         # --- 2. Launchers Feature ---
@@ -248,30 +280,32 @@ class TrayApp(QObject):
             for launcher in launchers:
                 action = QAction(launcher.get("label", "Unknown Launcher"), self)
                 # Disable clicking if the port is busy
-                action.setEnabled(not data.get("is_busy"))
+                action.setEnabled(not (is_serial and data.get("is_busy")))
                 action.triggered.connect(lambda checked, p=device_path, l=launcher: self._execute_launcher(p, l))
                 port_menu.addAction(action)
 
         port_menu.addSeparator()
         
-        # --- 3. Port Settings Feature ---
-        rename_action = QAction("Port Settings...", self)
+        # --- 3. Port / Device Settings Feature ---
+        rename_action = QAction("Port Settings..." if is_serial else "Device Settings...", self)
         rename_action.triggered.connect(lambda checked, p=device_path, d=data: self._rename_port(p, d))
         port_menu.addAction(rename_action)
-        port_menu.addSeparator()
-        
-        # Trigger DTR/RTS Reset (Phase 5)
-        reset_action = QAction("Reset Device (DTR/RTS)", self)
-        reset_action.setEnabled(not data.get("is_busy"))
-        reset_action.triggered.connect(lambda checked, p=device_path: self._reset_device(p))
-        port_menu.addAction(reset_action)
-        port_menu.addSeparator()
-        
-        # Quick Peek (Phase 5)
-        peek_action = QAction("Quick Peek...", self)
-        peek_action.setEnabled(not data.get("is_busy"))
-        peek_action.triggered.connect(lambda checked, p=device_path: self._open_quick_peek(p))
-        port_menu.addAction(peek_action)
+
+        if is_serial:
+            port_menu.addSeparator()
+            
+            # Trigger DTR/RTS Reset (Phase 5)
+            reset_action = QAction("Reset Device (DTR/RTS)", self)
+            reset_action.setEnabled(not data.get("is_busy"))
+            reset_action.triggered.connect(lambda checked, p=device_path: self._reset_device(p))
+            port_menu.addAction(reset_action)
+            port_menu.addSeparator()
+            
+            # Quick Peek (Phase 5)
+            peek_action = QAction("Quick Peek...", self)
+            peek_action.setEnabled(not data.get("is_busy"))
+            peek_action.triggered.connect(lambda checked, p=device_path: self._open_quick_peek(p))
+            port_menu.addAction(peek_action)
 
     def _copy_to_clipboard(self, text):
         """Copies the port name to the OS clipboard."""
@@ -528,9 +562,18 @@ class TrayApp(QObject):
         QApplication.quit()
         sys.exit()
     
+    def _format_notification_title(self, devices, is_added):
+        has_serial = any(d.get("device_type", "serial") == "serial" for d in devices)
+        has_usb = any(d.get("device_type") == "usb" for d in devices)
+        if has_serial and has_usb:
+            return "New Devices Connected:" if is_added else "Devices Removed:"
+        if has_usb:
+            return "New USB Devices:" if is_added else "USB Devices Removed:"
+        return "New Serial Ports:" if is_added else "Serial Ports Removed:"
+
     def _on_ports_added(self, added_ports):
         self._build_menu()
-        self._show_notification("New Serial Ports:", added_ports)
+        self._show_notification(self._format_notification_title(added_ports, True), added_ports)
         
         # Process auto-connect launcher rules
         custom_labels = self.config.get("custom_labels", {})
@@ -568,7 +611,7 @@ class TrayApp(QObject):
 
     def _on_ports_removed(self, removed_ports):
         self._build_menu()
-        self._show_notification("Serial Ports Removed:", removed_ports)
+        self._show_notification(self._format_notification_title(removed_ports, False), removed_ports)
 
     def _show_notification(self, title, ports_list):
         notif_config = self.config.get("notifications", {})
@@ -580,10 +623,22 @@ class TrayApp(QObject):
         for p in ports_list:
             device = p.get("device")
             label = custom_labels.get(device)
+            is_serial = p.get("device_type", "serial") == "serial"
             if label:
                 # Elide the custom label if it exceeds 18 chars to ensure it fits on a single line
                 elided = label if len(label) <= 18 else label[:10] + "..."
-                port_names.append(f"{elided} ({device})")
+                if is_serial:
+                    port_names.append(f"{elided} ({device})")
+                else:
+                    port_names.append(elided)
+            elif not is_serial:
+                desc = p.get("description") or device
+                vid = p.get("vid")
+                pid = p.get("pid")
+                if isinstance(vid, int) and isinstance(pid, int):
+                    port_names.append(f"{desc} ({vid:04X}:{pid:04X})")
+                else:
+                    port_names.append(desc)
             else:
                 port_names.append(device)
         message = "\n".join(port_names)

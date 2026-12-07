@@ -4,6 +4,7 @@ import platform
 import ctypes
 import serial
 from utils.helpers import get_available_ports
+from core.usb_enumerator import enumerate_usb_devices
 
 class SerialMonitor:
     def __init__(self, config_manager, on_port_added=None, on_port_removed=None):
@@ -69,6 +70,8 @@ class SerialMonitor:
             # Extract basic data
             port_data = {
                 "device": p.device,
+                "device_type": "serial",
+                "device_class": "Serial Port",
                 "description": p.description,
                 "manufacturer": p.manufacturer or "Unknown",
                 "vid": p.vid,
@@ -96,6 +99,14 @@ class SerialMonitor:
                     port_data["is_busy"] = False
 
             new_port_state[p.device] = port_data
+
+        # Enumerate all USB devices when detection_mode is 'all_usb'
+        if prefs.get("detection_mode", "all_usb") == "all_usb":
+            for usb_dev in enumerate_usb_devices():
+                dev_id = usb_dev.get("device")
+                if not dev_id or dev_id in hidden_ports or dev_id in new_port_state:
+                    continue
+                new_port_state[dev_id] = usb_dev
 
         # If first poll, establish baseline state and alert UI to rebuild menu without notifications
         if self._is_first_poll:
@@ -151,4 +162,4 @@ class SerialMonitor:
         except serial.SerialException:
             return True
         except Exception:
-            return True
+            return True

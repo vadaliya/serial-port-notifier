@@ -13,8 +13,10 @@ class RenamePortDialog(QDialog):
         self.device_info = device_info or {}
         self.initial_marquee = marquee_enabled
         self.initial_busy_settings = busy_settings or {"enabled": False, "interval_ms": 5000}
+        self.is_serial = self.device_info.get("device_type", "serial") == "serial"
         
-        self.setWindowTitle(f"Port Settings - {device_path}")
+        title_target = device_path if self.is_serial else self.device_info.get("description", device_path)
+        self.setWindowTitle(f"{'Port' if self.is_serial else 'Device'} Settings - {title_target}")
         self.setMinimumWidth(440)
         
         icon_file = "logo.ico" if platform.system() == "Windows" else "logo.png"
@@ -113,6 +115,9 @@ class RenamePortDialog(QDialog):
         self._on_busy_toggled(self.chk_busy.isChecked())
         
         layout.addWidget(grp_status)
+        if not self.is_serial:
+            grp_status.setVisible(False)
+            self.chk_busy.setChecked(False)
         
         # Buttons (OK, Cancel)
         btn_layout = QHBoxLayout()

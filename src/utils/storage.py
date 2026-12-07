@@ -10,6 +10,7 @@ DEFAULT_CONFIG = {
         "enable_marquee": True,
         "check_updates_on_startup": True,
         "hide_unbacked_ports": True,
+        "detection_mode": "all_usb",
         "features": {
             "show_vid_pid": True,
             "show_status_indicator": False,

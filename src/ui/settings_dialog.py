@@ -12,14 +12,16 @@ from PyQt6.QtCore import Qt
 from ui.edit_dialog import EditLauncherDialog
 from utils.autostart import set_autostart
 from utils.helpers import get_resource_path, get_available_ports
+from core.usb_enumerator import enumerate_usb_devices
 
 class AddHiddenPortDialog(QDialog):
-    def __init__(self, already_hidden, parent=None, include_unbacked=False):
+    def __init__(self, already_hidden, parent=None, include_unbacked=False, include_usb=True):
         super().__init__(parent)
-        self.setWindowTitle("Add Port to Blacklist")
-        self.setMinimumWidth(320)
+        self.setWindowTitle("Add Port / Device to Blacklist")
+        self.setMinimumWidth(360)
         self.already_hidden = already_hidden
         self.include_unbacked = include_unbacked
+        self.include_usb = include_usb
         self.selected_port = ""
         
         icon_file = "logo.ico" if platform.system() == "Windows" else "logo.png"
@@ -41,6 +43,13 @@ class AddHiddenPortDialog(QDialog):
         for p in active_ports:
             if p.device not in self.already_hidden:
                 self.combo_ports.addItem(f"{p.device} ({p.description})", p.device)
+
+        if self.include_usb:
+            for usb_dev in enumerate_usb_devices():
+                dev_id = usb_dev.get("device")
+                if dev_id and dev_id not in self.already_hidden:
+                    desc = usb_dev.get("description", dev_id)
+                    self.combo_ports.addItem(f"[USB] {desc}", dev_id)
                 
         layout.addWidget(self.combo_ports)
         
@@ -151,8 +160,17 @@ class SettingsDialog(QDialog):
         self.chk_hide_unbacked.toggled.connect(self._populate_ports_tab)
         layout.addWidget(self.chk_hide_unbacked)
         
-        # Polling Interval Setting
+        # Polling Interval & Detection Mode Settings
         form_layout = QFormLayout()
+        self.combo_detection_mode = QComboBox()
+        self.combo_detection_mode.addItem("Serial + All USB Devices", "all_usb")
+        self.combo_detection_mode.addItem("Serial Ports Only", "serial")
+        cur_mode = prefs.get("detection_mode", "all_usb")
+        mode_idx = self.combo_detection_mode.findData(cur_mode)
+        self.combo_detection_mode.setCurrentIndex(mode_idx if mode_idx >= 0 else 0)
+        self.combo_detection_mode.currentIndexChanged.connect(self._populate_ports_tab)
+        form_layout.addRow("Detection Mode:", self.combo_detection_mode)
+
         self.combo_interval = QComboBox()
         self.combo_interval.addItem("Fast (500 ms)", 500)
         self.combo_interval.addItem("Standard (1 second)", 1000)
@@ -307,27 +325,59 @@ class SettingsDialog(QDialog):
         self.port_items_data = {}
         
         raw_ports = get_available_ports(include_unbacked=not self.chk_hide_unbacked.isChecked())
-        all_devices = set(p.device for p in raw_ports if p.device not in self.hidden_ports_copy)
+        serial_by_dev = {p.device: p for p in raw_ports}
+        usb_by_dev = {}
+        if self.combo_detection_mode.currentData() == "all_usb":
+            for u in enumerate_usb_devices():
+                dev_id = u.get("device")
+                if dev_id:
+                    usb_by_dev[dev_id] = u
+
+        all_devices = set(d for d in serial_by_dev if d not in self.hidden_ports_copy)
+        all_devices.update(d for d in usb_by_dev if d not in self.hidden_ports_copy)
         all_devices.update(self.custom_labels_copy.keys())
         all_devices.update(self.port_busy_settings_copy.keys())
         
         sorted_devices = sorted(list(all_devices))
         
         for dev in sorted_devices:
-            # Match info if active
-            hw_info = next((p for p in raw_ports if p.device == dev), None)
-            desc = hw_info.description if hw_info else "Disconnected Custom Port"
-            mfg = (hw_info.manufacturer or "Unknown") if hw_info else "N/A"
-            
+            hw_info = serial_by_dev.get(dev)
+            usb_info = usb_by_dev.get(dev)
+            if hw_info is not None:
+                desc = hw_info.description
+                mfg = hw_info.manufacturer or "Unknown"
+                dev_type = "serial"
+                vid, pid = hw_info.vid, hw_info.pid
+                is_conn = True
+            elif usb_info is not None:
+                desc = usb_info.get("description", dev)
+                mfg = usb_info.get("manufacturer", "Unknown")
+                dev_type = "usb"
+                vid, pid = usb_info.get("vid"), usb_info.get("pid")
+                is_conn = True
+            else:
+                desc = "Disconnected Custom Port"
+                mfg = "N/A"
+                dev_type = "usb" if dev.startswith(("USB\\", "USB:")) else "serial"
+                vid, pid = None, None
+                is_conn = False
+
             label = self.custom_labels_copy.get(dev, "")
-            display_text = f"{dev} ({label})" if label else dev
+            if dev_type == "usb":
+                base_name = label if label else desc
+                display_text = f"[USB] {base_name}"
+            else:
+                display_text = f"{dev} ({label})" if label else dev
             
             self.ports_list.addItem(display_text)
             self.port_items_data[dev] = {
                 "device": dev,
+                "device_type": dev_type,
                 "description": desc,
                 "manufacturer": mfg,
-                "is_connected": hw_info is not None
+                "vid": vid,
+                "pid": pid,
+                "is_connected": is_conn
             }
             
         if self.ports_list.count() > 0:
@@ -351,8 +401,14 @@ class SettingsDialog(QDialog):
         pinfo = self.port_items_data.get(dev, {})
         
         status_str = "Connected" if pinfo.get("is_connected") else "Disconnected"
+        is_serial = pinfo.get("device_type", "serial") == "serial"
+        vid = pinfo.get("vid")
+        pid = pinfo.get("pid")
+        vid_pid_str = f" | <b>VID:PID:</b> {vid:04X}:{pid:04X}" if isinstance(vid, int) and isinstance(pid, int) else ""
+        type_label = "Serial Port" if is_serial else "USB Device"
         self.lbl_port_info.setText(
-            f"<b>Device:</b> {dev} ({status_str})<br/>"
+            f"<b>Type:</b> {type_label} ({status_str}){vid_pid_str}<br/>"
+            f"<b>Device:</b> {dev}<br/>"
             f"<b>Description:</b> {pinfo.get('description')}<br/>"
             f"<b>Manufacturer:</b> {pinfo.get('manufacturer')}"
         )
@@ -374,12 +430,13 @@ class SettingsDialog(QDialog):
         else:
             self.combo_port_busy_interval.setCurrentIndex(2)
             
-        self.port_interval_container.setEnabled(self.chk_port_busy.isChecked())
+        self.chk_port_busy.setEnabled(is_serial)
+        self.port_interval_container.setEnabled(is_serial and self.chk_port_busy.isChecked())
         
         # Action button availability
         is_conn = pinfo.get("is_connected", False)
-        self.btn_act_peek.setEnabled(is_conn)
-        self.btn_act_reset.setEnabled(is_conn)
+        self.btn_act_peek.setEnabled(is_conn and is_serial)
+        self.btn_act_reset.setEnabled(is_conn and is_serial)
         self.btn_act_copy.setEnabled(True)
         self.btn_act_hide.setEnabled(True)
 
@@ -507,7 +564,8 @@ class SettingsDialog(QDialog):
         dialog = AddHiddenPortDialog(
             self.hidden_ports_copy,
             self,
-            include_unbacked=not self.chk_hide_unbacked.isChecked()
+            include_unbacked=not self.chk_hide_unbacked.isChecked(),
+            include_usb=(self.combo_detection_mode.currentData() == "all_usb")
         )
         if dialog.exec():
             port = dialog.selected_port
@@ -622,6 +680,7 @@ class SettingsDialog(QDialog):
             
         prefs["autostart_enabled"] = new_autostart
         prefs["polling_interval_ms"] = self.combo_interval.currentData()
+        prefs["detection_mode"] = self.combo_detection_mode.currentData()
         prefs["enable_marquee"] = self.chk_marquee.isChecked()
         prefs["check_updates_on_startup"] = self.chk_updates.isChecked()
         prefs["hide_unbacked_ports"] = self.chk_hide_unbacked.isChecked()
